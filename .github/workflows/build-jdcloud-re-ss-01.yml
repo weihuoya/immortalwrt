@@ -1,0 +1,249 @@
+name: Build NSS firmware (JDCloud RE-SS-01)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-nss-jdcloud-re-ss-01-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  OPENWRT_PATH: /mnt/openwrt
+  CONFIG_FILE: configs/jdcloud_re-ss-01.config
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        run: |
+          df -hT
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/share/swift /opt/microsoft/msedge /usr/local/share/chromium 2>/dev/null || true
+          sudo apt-get clean
+          df -hT
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get -y update
+          sudo -E apt-get -y install \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bc bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler fastjar flex gawk gettext \
+            gcc-multilib g++-multilib genisoimage git gperf haveged help2man intltool jq \
+            libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libgnutls28-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm lrzsz msmtp nano ninja-build p7zip p7zip-full patch \
+            pkgconf python3 python3-pip python3-ply python3-pyelftools qemu-utils re2c \
+            rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim \
+            wget xmlto xxd zlib1g-dev zstd
+
+      - name: Clone repository
+        run: |
+          df -hT
+          sudo mkdir -p "$OPENWRT_PATH"
+          sudo chown -R "$(id -u):$(id -g)" "$OPENWRT_PATH"
+          for attempt in 1 2 3; do
+            if git clone --depth 1 --no-tags --branch "${GITHUB_REF_NAME}" --single-branch \
+              "https://github.com/${GITHUB_REPOSITORY}.git" "$OPENWRT_PATH"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Failed to clone source after ${attempt} attempts"
+              exit 1
+            fi
+            echo "::warning::Clone failed (attempt ${attempt}/3), retrying"
+            sudo rm -rf "$OPENWRT_PATH"
+            sudo mkdir -p "$OPENWRT_PATH"
+            sudo chown -R "$(id -u):$(id -g)" "$OPENWRT_PATH"
+            sleep $((attempt * 5))
+          done
+          cd "$OPENWRT_PATH"
+          git log -1 --format='commit=%H%nsubject=%s%ndate=%cI'
+
+      - name: Compute cache keys
+        run: |
+          cd "$OPENWRT_PATH"
+          CONFIG_HASH="$(sha256sum "$CONFIG_FILE" | cut -c1-12)"
+          SOURCE_HASH="$(git rev-parse --short=12 HEAD)"
+          PREFIX="openwrt-${RUNNER_OS}-qualcommax-ipq60xx-jdcloud_re-ss-01"
+          mkdir -p "$OPENWRT_PATH/.ccache"
+          {
+            echo "CCACHE_KEY=${PREFIX}-ccache-${CONFIG_HASH}-${SOURCE_HASH}"
+            echo "CCACHE_RESTORE_KEY=${PREFIX}-ccache-${CONFIG_HASH}-"
+            echo "CCACHE_FALLBACK_KEY=${PREFIX}-ccache-"
+            echo "STAGING_KEY=${PREFIX}-staging-${CONFIG_HASH}-${SOURCE_HASH}"
+            echo "STAGING_RESTORE_KEY=${PREFIX}-staging-${CONFIG_HASH}-"
+            echo "STAGING_FALLBACK_KEY=${PREFIX}-staging-"
+          } >> "$GITHUB_ENV"
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OPENWRT_PATH }}/.ccache
+          key: ${{ env.CCACHE_KEY }}
+          restore-keys: |
+            ${{ env.CCACHE_RESTORE_KEY }}
+            ${{ env.CCACHE_FALLBACK_KEY }}
+
+      - name: Cache staging directory
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OPENWRT_PATH }}/staging_dir
+          key: ${{ env.STAGING_KEY }}
+          restore-keys: |
+            ${{ env.STAGING_RESTORE_KEY }}
+            ${{ env.STAGING_FALLBACK_KEY }}
+
+      - name: Disable mainland mirrors
+        run: |
+          cd "$OPENWRT_PATH"
+          if [ -f scripts/projectsmirrors.json ]; then
+            jq '
+              with_entries(
+                .value |= map(select(
+                  test("^https?://(mirrors\\.tencent\\.com|mirrors\\.aliyun\\.com|mirrors\\.tuna\\.tsinghua\\.edu\\.cn|mirrors\\.ustc\\.edu\\.cn|mirror\\.iscas\\.ac\\.cn|mirror\\.nju\\.edu\\.cn)(/|$)")
+                  | not
+                ))
+              )
+            ' scripts/projectsmirrors.json > scripts/projectsmirrors.json.tmp
+            mv scripts/projectsmirrors.json.tmp scripts/projectsmirrors.json
+          fi
+          if [ -f scripts/download.pl ]; then
+            sed -i '/raw\.gitmirror\.com/d' scripts/download.pl
+          fi
+
+      - name: Update and install feeds
+        run: |
+          cd "$OPENWRT_PATH"
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure firmware
+        run: |
+          cd "$OPENWRT_PATH"
+          cp "$CONFIG_FILE" .config
+          make defconfig
+          fail=0
+          for pattern in \
+            '^CONFIG_TARGET(_DEVICE)?_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y' \
+            '^CONFIG_TESTING_KERNEL=y' \
+            '^CONFIG_ATH11K_MEM_PROFILE_512M=y' \
+            '^CONFIG_PACKAGE_nss-firmware-ipq60xx=y' \
+            '^CONFIG_PACKAGE_kmod-qca-nss-drv=y' \
+            '^CONFIG_PACKAGE_kmod-qca-nss-ecm=y' \
+            '^CONFIG_PACKAGE_kmod-qca-nss-drv-pppoe=y' \
+            '^CONFIG_PACKAGE_luci=y' \
+            '^CONFIG_DEVEL=y' \
+            '^CONFIG_CCACHE=y'; do
+            if grep -Eq "$pattern" .config; then
+              echo "OK: $pattern"
+            else
+              echo "::error::missing config option: $pattern"
+              fail=1
+            fi
+          done
+          grep -nE 'jdcloud_re-ss-01|TESTING_KERNEL|ATH11K_MEM_PROFILE|NSS_FIRMWARE|nss-firmware|kmod-qca-nss-(drv|ecm)|PACKAGE_luci=' .config | head -n 80 || true
+          [ "$fail" -eq 0 ]
+          {
+            echo "repository=${GITHUB_REPOSITORY}"
+            echo "branch=${GITHUB_REF_NAME}"
+            echo "commit=$(git rev-parse HEAD)"
+            echo "commit_subject=$(git log -1 --format=%s)"
+            echo "kernel_6.18=$(awk -F= '/^LINUX_VERSION-6\\.18/ {print $2}' target/linux/generic/kernel-6.18 | head -n1)"
+            echo "kernel_6.12=$(awk -F= '/^LINUX_VERSION-6\\.12/ {print $2}' target/linux/generic/kernel-6.12 | head -n1)"
+            echo "config_testing_kernel=1"
+            grep -E '^CONFIG_(TARGET.*jdcloud_re-ss-01|TESTING_KERNEL|ATH11K_MEM_PROFILE_512M|NSS_FIRMWARE_VERSION|PACKAGE_luci|PACKAGE_kmod-qca-nss|PACKAGE_nss)' .config
+          } > "$OPENWRT_PATH/build-info.txt"
+          cat "$OPENWRT_PATH/build-info.txt"
+
+      - name: Download source packages
+        run: |
+          cd "$OPENWRT_PATH"
+          if [ -d staging_dir ]; then
+            tools_stamp="$(find staging_dir/host -maxdepth 2 -type f -name '.tools_compile*' -print -quit 2>/dev/null || true)"
+            if [ -n "$tools_stamp" ]; then
+              find staging_dir/host/stamp -maxdepth 1 -type f ! -name '.tools_compile*' -exec touch {} + 2>/dev/null || true
+              find staging_dir/host -maxdepth 2 -type f -name '.tools_compile*' -exec touch {} +
+            fi
+            for toolchain_dir in staging_dir/toolchain-*; do
+              [ -d "$toolchain_dir" ] || continue
+              toolchain_stamp="$(find "$toolchain_dir" -maxdepth 2 -type f -name '.toolchain_compile*' -print -quit)"
+              [ -n "$toolchain_stamp" ] || continue
+              if [ -d "$toolchain_dir/stamp" ]; then
+                find "$toolchain_dir/stamp" -maxdepth 1 -type f ! -name '.toolchain_compile*' -exec touch {} +
+              fi
+              find "$toolchain_dir" -maxdepth 2 -type f -name '.toolchain_compile*' -exec touch {} +
+            done
+          fi
+          for attempt in 1 2 3; do
+            if make download -j"$(nproc)"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::make download failed after ${attempt} attempts"
+              exit 1
+            fi
+            echo "::warning::make download failed (attempt ${attempt}/3), cleaning incomplete files and retrying"
+            find dl -type f -size -1024c -delete 2>/dev/null || true
+            sleep $((attempt * 5))
+          done
+
+      - name: Build firmware
+        run: |
+          cd "$OPENWRT_PATH"
+          echo "Building with $(nproc) jobs"
+          make -j"$(nproc)" || make -j1 V=s
+
+      - name: Show ccache statistics
+        if: always()
+        run: |
+          cd "$OPENWRT_PATH"
+          if [ -x staging_dir/host/bin/ccache ]; then
+            CCACHE_DIR="$OPENWRT_PATH/.ccache" staging_dir/host/bin/ccache -s || true
+          fi
+
+      - name: Prepare artifacts
+        run: |
+          cd "$OPENWRT_PATH"
+          TF_DIR="bin/targets/qualcommax/ipq60xx"
+          ls -lh "$TF_DIR"
+          test -f "$TF_DIR/immortalwrt-qualcommax-ipq60xx-jdcloud_re-ss-01-squashfs-sysupgrade.bin"
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          cp "$TF_DIR"/*jdcloud_re-ss-01* "$GITHUB_WORKSPACE/artifacts/"
+          [ ! -f "$TF_DIR/config.buildinfo" ] || cp "$TF_DIR/config.buildinfo" "$GITHUB_WORKSPACE/artifacts/"
+          [ ! -f "$TF_DIR/immortalwrt-qualcommax-ipq60xx.manifest" ] || cp "$TF_DIR/immortalwrt-qualcommax-ipq60xx.manifest" "$GITHUB_WORKSPACE/artifacts/"
+          cp "$OPENWRT_PATH/.config" "$GITHUB_WORKSPACE/artifacts/build.config"
+          cd "$GITHUB_WORKSPACE/artifacts"
+          ls -lh
+          echo "ImmortalWrt NSS firmware (JDCloud RE-SS-01)" > "$GITHUB_WORKSPACE/release-notes.md"
+          cat "$GITHUB_WORKSPACE/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          TAG="latest"
+          NOTES="release-notes.md"
+          if RELEASE_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" 2>/dev/null)"; then
+            RELEASE_ID="$(jq -r '.id' <<<"$RELEASE_JSON")"
+            for ASSET_ID in $(jq -r '.assets[].id' <<<"$RELEASE_JSON"); do
+              [ -z "$ASSET_ID" ] || gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}"
+            done
+            jq -Rs '{name: "latest", body: ., make_latest: "true"}' "$NOTES" \
+              | gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --input - >/dev/null
+          else
+            jq -n --arg tag "$TAG" --arg target "${GITHUB_SHA}" --rawfile body "$NOTES" \
+              '{tag_name: $tag, target_commitish: $target, name: $tag, body: $body, draft: false, prerelease: false, make_latest: "true"}' \
+              | gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" --input - >/dev/null
+          fi
+          gh release upload "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq '.html_url' | tee -a "$GITHUB_STEP_SUMMARY"
