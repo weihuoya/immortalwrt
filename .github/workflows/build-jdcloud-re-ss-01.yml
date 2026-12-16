@@ -103,14 +103,25 @@ jobs:
           cd "$OPENWRT_PATH"
           cp "$CONFIG_FILE" .config
           make defconfig
-          grep -q '^CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y' .config
-          grep -q '^CONFIG_TESTING_KERNEL=y' .config
-          grep -q '^CONFIG_ATH11K_MEM_PROFILE_512M=y' .config
-          grep -q '^CONFIG_PACKAGE_nss-firmware-ipq60xx=y' .config
-          grep -q '^CONFIG_PACKAGE_kmod-qca-nss-drv=y' .config
-          grep -q '^CONFIG_PACKAGE_kmod-qca-nss-ecm=y' .config
-          grep -q '^CONFIG_PACKAGE_kmod-qca-nss-drv-pppoe=y' .config
-          grep -q '^CONFIG_PACKAGE_luci=y' .config
+          fail=0
+          for pattern in \
+            '^CONFIG_TARGET(_DEVICE)?_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y' \
+            '^CONFIG_TESTING_KERNEL=y' \
+            '^CONFIG_ATH11K_MEM_PROFILE_512M=y' \
+            '^CONFIG_PACKAGE_nss-firmware-ipq60xx=y' \
+            '^CONFIG_PACKAGE_kmod-qca-nss-drv=y' \
+            '^CONFIG_PACKAGE_kmod-qca-nss-ecm=y' \
+            '^CONFIG_PACKAGE_kmod-qca-nss-drv-pppoe=y' \
+            '^CONFIG_PACKAGE_luci=y'; do
+            if grep -Eq "$pattern" .config; then
+              echo "OK: $pattern"
+            else
+              echo "::error::missing config option: $pattern"
+              fail=1
+            fi
+          done
+          grep -nE 'jdcloud_re-ss-01|TESTING_KERNEL|ATH11K_MEM_PROFILE|NSS_FIRMWARE|nss-firmware|kmod-qca-nss-(drv|ecm)|PACKAGE_luci=' .config | head -n 80 || true
+          [ "$fail" -eq 0 ]
           {
             echo "repository=${GITHUB_REPOSITORY}"
             echo "branch=${GITHUB_REF_NAME}"
@@ -119,7 +130,7 @@ jobs:
             echo "kernel_6.18=$(awk -F= '/^LINUX_VERSION-6\\.18/ {print $2}' target/linux/generic/kernel-6.18 | head -n1)"
             echo "kernel_6.12=$(awk -F= '/^LINUX_VERSION-6\\.12/ {print $2}' target/linux/generic/kernel-6.12 | head -n1)"
             echo "config_testing_kernel=1"
-            grep -E '^CONFIG_(TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01|TESTING_KERNEL|ATH11K_MEM_PROFILE_512M|NSS_FIRMWARE_VERSION|PACKAGE_luci|PACKAGE_kmod-qca-nss|PACKAGE_nss)' .config
+            grep -E '^CONFIG_(TARGET.*jdcloud_re-ss-01|TESTING_KERNEL|ATH11K_MEM_PROFILE_512M|NSS_FIRMWARE_VERSION|PACKAGE_luci|PACKAGE_kmod-qca-nss|PACKAGE_nss)' .config
           } > "$OPENWRT_PATH/build-info.txt"
           cat "$OPENWRT_PATH/build-info.txt"
 
