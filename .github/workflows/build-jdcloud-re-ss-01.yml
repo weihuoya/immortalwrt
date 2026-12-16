@@ -158,31 +158,12 @@ jobs:
           test -f "$TF_DIR/immortalwrt-qualcommax-ipq60xx-jdcloud_re-ss-01-squashfs-sysupgrade.bin"
           mkdir -p "$GITHUB_WORKSPACE/artifacts"
           cp "$TF_DIR"/*jdcloud_re-ss-01* "$GITHUB_WORKSPACE/artifacts/"
-          cp "$OPENWRT_PATH/build-info.txt" "$GITHUB_WORKSPACE/artifacts/"
           [ ! -f "$TF_DIR/config.buildinfo" ] || cp "$TF_DIR/config.buildinfo" "$GITHUB_WORKSPACE/artifacts/"
           [ ! -f "$TF_DIR/immortalwrt-qualcommax-ipq60xx.manifest" ] || cp "$TF_DIR/immortalwrt-qualcommax-ipq60xx.manifest" "$GITHUB_WORKSPACE/artifacts/"
           cp "$OPENWRT_PATH/.config" "$GITHUB_WORKSPACE/artifacts/build.config"
           cd "$GITHUB_WORKSPACE/artifacts"
-          sha256sum * > SHA256SUMS
           ls -lh
-          {
-            echo "# ImmortalWrt NSS firmware (JDCloud RE-SS-01)"
-            echo
-            echo "- Commit: \`$(git -C "$OPENWRT_PATH" rev-parse HEAD)\`"
-            echo "- Target: \`jdcloud_re-ss-01\` (IPQ6000/IPQ6018, 512MB memory profile)"
-            echo "- Kernel: 6.18 testing kernel"
-            echo "- NSS firmware: 12.5"
-            echo
-            echo "## Build info"
-            echo '```'
-            cat "$OPENWRT_PATH/build-info.txt"
-            echo '```'
-            echo
-            echo "## SHA256"
-            echo '```'
-            cat SHA256SUMS
-            echo '```'
-          } > "$GITHUB_WORKSPACE/release-notes.md"
+          echo "# ImmortalWrt NSS firmware (JDCloud RE-SS-01)" > "$GITHUB_WORKSPACE/release-notes.md"
           cat "$GITHUB_WORKSPACE/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish latest release

@@ -43,7 +43,7 @@ NSS 补丁栈整合了 qosmio 与 JiaY-shi 的 IPQ 系列 NSS 支持代码，NSS
 
 - `immortalwrt-qualcommax-ipq60xx-jdcloud_re-ss-01-squashfs-sysupgrade.bin`
 - 其他 `jdcloud_re-ss-01` 相关镜像（factory/initramfs 等，取决于构建输出）
-- `SHA256SUMS`、`build-info.txt`、`config.buildinfo`、`build.config`
+- `config.buildinfo`、`build.config`、`immortalwrt-qualcommax-ipq60xx.manifest`
 
 ## 刷机说明
 
