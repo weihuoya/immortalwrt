@@ -1,0 +1,182 @@
+name: Build NSS firmware (JDCloud RE-SS-01)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - nss
+    paths:
+      - '.github/workflows/build-jdcloud-re-ss-01.yml'
+      - 'configs/jdcloud_re-ss-01.config'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-nss-jdcloud-re-ss-01-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  OPENWRT_PATH: /mnt/openwrt
+  CONFIG_FILE: configs/jdcloud_re-ss-01.config
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        run: |
+          df -hT
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/share/swift /opt/microsoft/msedge /usr/local/share/chromium 2>/dev/null || true
+          sudo apt-get clean
+          df -hT
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get -y update
+          sudo -E apt-get -y install \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bc bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler fastjar flex gawk gettext \
+            gcc-multilib g++-multilib genisoimage git gperf haveged help2man intltool jq \
+            libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libgnutls28-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm lrzsz msmtp nano ninja-build p7zip p7zip-full patch \
+            pkgconf python3 python3-pip python3-ply python3-pyelftools qemu-utils re2c \
+            rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim \
+            wget xmlto xxd zlib1g-dev zstd
+
+      - name: Clone repository
+        run: |
+          df -hT
+          sudo mkdir -p "$OPENWRT_PATH"
+          sudo chown -R "$(id -u):$(id -g)" "$OPENWRT_PATH"
+          for attempt in 1 2 3; do
+            if git clone --depth 1 --no-tags --branch "${GITHUB_REF_NAME}" --single-branch \
+              "https://github.com/${GITHUB_REPOSITORY}.git" "$OPENWRT_PATH"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Failed to clone source after ${attempt} attempts"
+              exit 1
+            fi
+            echo "::warning::Clone failed (attempt ${attempt}/3), retrying"
+            sudo rm -rf "$OPENWRT_PATH"
+            sudo mkdir -p "$OPENWRT_PATH"
+            sudo chown -R "$(id -u):$(id -g)" "$OPENWRT_PATH"
+            sleep $((attempt * 5))
+          done
+          cd "$OPENWRT_PATH"
+          git log -1 --format='commit=%H%nsubject=%s%ndate=%cI'
+
+      - name: Disable mainland mirrors
+        run: |
+          cd "$OPENWRT_PATH"
+          if [ -f scripts/projectsmirrors.json ]; then
+            jq '
+              with_entries(
+                .value |= map(select(
+                  test("^https?://(mirrors\\.tencent\\.com|mirrors\\.aliyun\\.com|mirrors\\.tuna\\.tsinghua\\.edu\\.cn|mirrors\\.ustc\\.edu\\.cn|mirror\\.iscas\\.ac\\.cn|mirror\\.nju\\.edu\\.cn)(/|$)")
+                  | not
+                ))
+              )
+            ' scripts/projectsmirrors.json > scripts/projectsmirrors.json.tmp
+            mv scripts/projectsmirrors.json.tmp scripts/projectsmirrors.json
+          fi
+          if [ -f scripts/download.pl ]; then
+            sed -i '/raw\.gitmirror\.com/d' scripts/download.pl
+          fi
+
+      - name: Update and install feeds
+        run: |
+          cd "$OPENWRT_PATH"
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure firmware
+        run: |
+          cd "$OPENWRT_PATH"
+          cp "$CONFIG_FILE" .config
+          make defconfig
+          grep -q '^CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y' .config
+          grep -q '^CONFIG_TESTING_KERNEL=y' .config
+          grep -q '^CONFIG_ATH11K_MEM_PROFILE_512M=y' .config
+          grep -q '^CONFIG_PACKAGE_nss-firmware-ipq60xx=y' .config
+          grep -q '^CONFIG_PACKAGE_kmod-qca-nss-drv=y' .config
+          grep -q '^CONFIG_PACKAGE_kmod-qca-nss-ecm=y' .config
+          grep -q '^CONFIG_PACKAGE_kmod-qca-nss-drv-pppoe=y' .config
+          grep -q '^CONFIG_PACKAGE_luci=y' .config
+          {
+            echo "repository=${GITHUB_REPOSITORY}"
+            echo "branch=${GITHUB_REF_NAME}"
+            echo "commit=$(git rev-parse HEAD)"
+            echo "commit_subject=$(git log -1 --format=%s)"
+            echo "kernel_6.18=$(awk -F= '/^LINUX_VERSION-6\\.18/ {print $2}' target/linux/generic/kernel-6.18 | head -n1)"
+            echo "kernel_6.12=$(awk -F= '/^LINUX_VERSION-6\\.12/ {print $2}' target/linux/generic/kernel-6.12 | head -n1)"
+            echo "config_testing_kernel=1"
+            grep -E '^CONFIG_(TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01|TESTING_KERNEL|ATH11K_MEM_PROFILE_512M|NSS_FIRMWARE_VERSION|PACKAGE_luci|PACKAGE_kmod-qca-nss|PACKAGE_nss)' .config
+          } > "$OPENWRT_PATH/build-info.txt"
+          cat "$OPENWRT_PATH/build-info.txt"
+
+      - name: Download source packages
+        run: |
+          cd "$OPENWRT_PATH"
+          for attempt in 1 2 3; do
+            if make download -j"$(nproc)"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::make download failed after ${attempt} attempts"
+              exit 1
+            fi
+            echo "::warning::make download failed (attempt ${attempt}/3), cleaning incomplete files and retrying"
+            find dl -type f -size -1024c -delete 2>/dev/null || true
+            sleep $((attempt * 5))
+          done
+
+      - name: Build firmware
+        run: |
+          cd "$OPENWRT_PATH"
+          echo "Building with $(nproc) jobs"
+          make -j"$(nproc)" || make -j1 V=s
+
+      - name: Prepare artifacts
+        run: |
+          cd "$OPENWRT_PATH"
+          TF_DIR="bin/targets/qualcommax/ipq60xx"
+          ls -lh "$TF_DIR"
+          test -f "$TF_DIR/immortalwrt-qualcommax-ipq60xx-jdcloud_re-ss-01-squashfs-sysupgrade.bin"
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          cp "$TF_DIR"/*jdcloud_re-ss-01* "$GITHUB_WORKSPACE/artifacts/"
+          cp "$OPENWRT_PATH/build-info.txt" "$GITHUB_WORKSPACE/artifacts/"
+          [ ! -f "$TF_DIR/config.buildinfo" ] || cp "$TF_DIR/config.buildinfo" "$GITHUB_WORKSPACE/artifacts/"
+          [ ! -f "$TF_DIR/immortalwrt-qualcommax-ipq60xx.manifest" ] || cp "$TF_DIR/immortalwrt-qualcommax-ipq60xx.manifest" "$GITHUB_WORKSPACE/artifacts/"
+          cp "$OPENWRT_PATH/.config" "$GITHUB_WORKSPACE/artifacts/build.config"
+          cd "$GITHUB_WORKSPACE/artifacts"
+          sha256sum * > SHA256SUMS
+          ls -lh
+          {
+            echo "## ImmortalWrt NSS firmware build"
+            echo
+            echo "- Commit: \`$(git -C "$OPENWRT_PATH" rev-parse HEAD)\`"
+            echo "- Target: \`jdcloud_re-ss-01\`"
+            echo "- Kernel: 6.18 testing kernel"
+            echo
+            echo "### SHA256"
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-nss-jdcloud_re-ss-01-${{ github.run_number }}
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30
