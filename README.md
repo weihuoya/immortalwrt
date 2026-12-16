@@ -1,4 +1,4 @@
-> **NSS 分支说明**：本仓库的 `nss` 分支基于官方 ImmortalWrt `openwrt-25.12` 最新代码，叠加社区 NSS 补丁栈并支持京东云亚瑟（`jdcloud_re-ss-01`，IPQ6000/IPQ6018）等设备，使用 GitHub Actions 构建固件。构建配置、刷机与同步上游说明见 [docs/NSS_BUILD.md](docs/NSS_BUILD.md)。
+> **NSS 分支说明**：本仓库默认分支 `master` 用于日常开发和修改，当前基于官方 ImmortalWrt `openwrt-25.12` 最新代码，叠加社区 NSS 补丁栈并支持京东云亚瑟（`jdcloud_re-ss-01`，IPQ6000/IPQ6018）等设备。GitHub Actions 构建为手动触发，产物发布在 Releases 的 `latest` 标签下；构建配置、刷机与同步上游说明见 [docs/NSS_BUILD.md](docs/NSS_BUILD.md)。
 
 <img src="https://avatars.githubusercontent.com/u/53193414?s=200&v=4" alt="logo" width="200" height="200" align="right">
 

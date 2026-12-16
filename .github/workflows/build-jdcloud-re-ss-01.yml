@@ -2,15 +2,9 @@ name: Build NSS firmware (JDCloud RE-SS-01)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - nss
-    paths:
-      - '.github/workflows/build-jdcloud-re-ss-01.yml'
-      - 'configs/jdcloud_re-ss-01.config'
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-nss-jdcloud-re-ss-01-${{ github.ref }}
@@ -172,22 +166,43 @@ jobs:
           sha256sum * > SHA256SUMS
           ls -lh
           {
-            echo "## ImmortalWrt NSS firmware build"
+            echo "# ImmortalWrt NSS firmware (JDCloud RE-SS-01)"
             echo
             echo "- Commit: \`$(git -C "$OPENWRT_PATH" rev-parse HEAD)\`"
-            echo "- Target: \`jdcloud_re-ss-01\`"
+            echo "- Target: \`jdcloud_re-ss-01\` (IPQ6000/IPQ6018, 512MB memory profile)"
             echo "- Kernel: 6.18 testing kernel"
+            echo "- NSS firmware: 12.5"
             echo
-            echo "### SHA256"
+            echo "## Build info"
+            echo '```'
+            cat "$OPENWRT_PATH/build-info.txt"
+            echo '```'
+            echo
+            echo "## SHA256"
             echo '```'
             cat SHA256SUMS
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          } > "$GITHUB_WORKSPACE/release-notes.md"
+          cat "$GITHUB_WORKSPACE/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload firmware artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: immortalwrt-nss-jdcloud_re-ss-01-${{ github.run_number }}
-          path: artifacts/*
-          if-no-files-found: error
-          retention-days: 30
+      - name: Publish latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          TAG="latest"
+          NOTES="release-notes.md"
+          if RELEASE_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" 2>/dev/null)"; then
+            RELEASE_ID="$(jq -r '.id' <<<"$RELEASE_JSON")"
+            for ASSET_ID in $(jq -r '.assets[].id' <<<"$RELEASE_JSON"); do
+              [ -z "$ASSET_ID" ] || gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}"
+            done
+            jq -Rs '{name: "latest", body: ., make_latest: "true"}' "$NOTES" \
+              | gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --input - >/dev/null
+          else
+            jq -n --arg tag "$TAG" --arg target "${GITHUB_SHA}" --rawfile body "$NOTES" \
+              '{tag_name: $tag, target_commitish: $target, name: $tag, body: $body, draft: false, prerelease: false, make_latest: "true"}' \
+              | gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" --input - >/dev/null
+          fi
+          gh release upload "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq '.html_url' | tee -a "$GITHUB_STEP_SUMMARY"
